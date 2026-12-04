@@ -2,6 +2,14 @@
 
 Everything you pay regularly, in one place: rent, power, phone, subscriptions, insurance.
 
+**[Try the live demo](https://codemastervy.github.io/bills/)**. Nothing to sign up for; anything you enter stays in your browser.
+
+<p>
+  <img src="docs/screenshots/laptop.png" alt="bills on a laptop" width="49%">
+  <img src="docs/screenshots/laptop-2.png" alt="Another bills screen on a laptop" width="49%">
+</p>
+<p align="center"><img src="docs/screenshots/phone.png" alt="bills on a phone" width="280"></p>
+
 - **Upcoming:** what's late, due in the next 7 days, this month and later, with every repeat of weekly bills.
 - **Paid:** one tap moves a bill to its next due date and keeps a payment history (with undo).
 - **Auto-pay** bills mark themselves paid on the day and never nag.
