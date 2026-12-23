@@ -13,11 +13,16 @@ Everything you pay regularly, in one place: rent, power, phone, subscriptions, i
 - **Upcoming:** what's late, due in the next 7 days, this month and later, with every repeat of weekly bills.
 - **Paid:** one tap moves a bill to its next due date and keeps a payment history (with undo).
 - **Auto-pay** bills mark themselves paid on the day and never nag.
+- **Not the usual?** Tap the amount to record a different figure or date, or to skip one. Price rises are pointed out.
+- **Calendar:** see which days money goes out, month by month.
+- **Fixed terms:** give a loan a last payment date and it finishes by itself.
+- **Put aside each payday:** one figure that covers every bill, yearly ones included.
 - **Totals:** next 30 days, per month and per year; spending by category and your biggest costs.
+- **Repeats:** weekly, every 2 or 4 weeks, monthly, every 2, 3 or 6 months, yearly, or once.
 - **Reminders:** notifications while the app is open, and a calendar file (.ics) with repeating events and alerts for Apple, Google or Outlook Calendar.
 - **Dates done properly:** a bill due on the 31st is due on the 28th in February and back on the 31st in March.
-- **Private:** everything is stored in your browser. Back up and restore as a JSON file.
-- Works on phones, tablets and laptops, in light and dark mode, and installs as an app.
+- **Private:** everything is stored in your browser. Back up and restore as a JSON file, or download every payment as a CSV.
+- Works on phones, tablets and laptops, in light and dark mode, installs as an app, and opens without a connection.
 
 ## Sync across devices (optional, not switched on)
 
