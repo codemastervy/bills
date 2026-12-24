@@ -28,6 +28,22 @@ export function addMonths(d: Day, n: number, anchor?: number): Day {
   return fmt(y, m, Math.min(anchor ?? p.d, daysInMonth(y, m)));
 }
 
+/** True for a real calendar date written as YYYY-MM-DD (so not 2027-02-30). */
+export const isDay = (x: unknown): x is Day => {
+  if (typeof x !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(x)) return false;
+  const { m, d, y } = parse(x);
+  return m >= 1 && m <= 12 && d >= 1 && d <= daysInMonth(y, m);
+};
+
+/** The weeks shown on a month's calendar page, Monday first. */
+export function monthGrid(month: Day): Day[][] {
+  const first = `${month.slice(0, 7)}-01`;
+  const start = addDays(first, -((new Date(toUtc(first)).getUTCDay() + 6) % 7));
+  const { y, m } = parse(first);
+  const weeks = Math.ceil((diffDays(first, start) + daysInMonth(y, m)) / 7);
+  return Array.from({ length: weeks }, (_, w) => Array.from({ length: 7 }, (_, i) => addDays(start, w * 7 + i)));
+}
+
 export const today = (now = new Date()): Day => fmt(now.getFullYear(), now.getMonth() + 1, now.getDate());
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];

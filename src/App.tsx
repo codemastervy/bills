@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BillForm } from './components/BillForm';
-import { bucket, byCategory, dueBetween, FREQS, money as fmtMoney, needsReminder, occurrences, pay, perMonth, unpay, type Bill, type Bucket } from './lib/bills';
-import { addDays, long, relative, today, type Day } from './lib/dates';
+import { MonthView } from './components/MonthView';
+import { PayDialog } from './components/PayDialog';
+import { bucket, byCategory, dueBetween, FREQS, historyCsv, money as fmtMoney, needsReminder, occurrences, paidByMonth, pay, perMonth, priceChange, setAside, settleAutopay, skip, unpay, type Bill, type Bucket, type Payday } from './lib/bills';
+import { addDays, long, monthName, relative, today, type Day } from './lib/dates';
 import { toIcs } from './lib/ics';
+import { notify } from './lib/notify';
 import { download, useData, validate } from './lib/store';
 
 type Tab = 'upcoming' | 'all' | 'spending' | 'settings';
@@ -19,21 +22,14 @@ const BUCKETS: { id: Bucket; label: string }[] = [
   { id: 'later', label: 'Later' },
 ];
 
-/** Auto-pay bills whose date has passed are marked paid on their due dates. */
-function settleAutopay(bills: Bill[], now: Day): Bill[] {
-  return bills.map((b) => {
-    let x = b;
-    for (let i = 0; i < 60 && x.autopay && !x.paused && x.next < now; i++) x = pay(x, x.next);
-    return x;
-  });
-}
-
 export function App() {
   const [data, setData] = useData();
   const [tab, setTab] = useState<Tab>(() => (TABS.some((t) => `#${t.id}` === location.hash) ? (location.hash.slice(1) as Tab) : 'upcoming'));
   const [editing, setEditing] = useState<Bill | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [now, setNow] = useState(today);
+  const [paying, setPaying] = useState<Bill | null>(null);
+  const [toast, setToast] = useState<{ text: string; before: Bill } | null>(null);
   const { bills, settings } = data;
   const money = (c: number) => fmtMoney(c, settings.currency);
 
@@ -61,17 +57,30 @@ export function App() {
     if (!settings.notify || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     const due = needsReminder(bills, now, settings.remindDays);
     if (!due.length) return;
-    for (const b of due) new Notification(`${b.name}: ${money(b.amount)}`, { body: `Due ${relative(b.next, now).toLowerCase()}`, tag: `${b.id}:${b.next}` });
+    for (const b of due) void notify(`${b.name}: ${money(b.amount)}`, { body: `Due ${relative(b.next, now).toLowerCase()}`, tag: `${b.id}:${b.next}` });
     const ids = new Set(due.map((b) => b.id));
     setData((d) => ({ ...d, bills: d.bills.map((b) => (ids.has(b.id) ? { ...b, remindedFor: b.next } : b)) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bills, now, settings.notify, settings.remindDays]);
 
-  const save = (b: Bill) => {
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 8000);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  const save = (edited: Bill) => {
+    const b = settleAutopay([edited], now)[0]!;
     setData((d) => ({ ...d, bills: d.bills.some((x) => x.id === b.id) ? d.bills.map((x) => (x.id === b.id ? b : x)) : [...d.bills, b] }));
     setFormOpen(false);
   };
   const update = (id: string, fn: (b: Bill) => Bill) => setData((d) => ({ ...d, bills: d.bills.map((b) => (b.id === id ? fn(b) : b)) }));
+  /** Change a bill and offer to put it back. */
+  const change = (b: Bill, text: string, fn: (b: Bill) => Bill) => {
+    update(b.id, fn);
+    setPaying(null);
+    setToast({ text, before: b });
+  };
   const open = (b: Bill | null) => {
     setEditing(b);
     setFormOpen(true);
@@ -122,11 +131,11 @@ export function App() {
         {bills.length === 0 && tab !== 'settings' ? (
           <Empty onAdd={() => open(null)} onSample={() => setData((d) => ({ ...d, bills: sample(now) }))} />
         ) : tab === 'upcoming' ? (
-          <Upcoming bills={active} now={now} money={money} onPay={(id) => update(id, (b) => pay(b, now))} onOpen={open} />
+          <Upcoming bills={active} now={now} money={money} onPay={(b) => change(b, `${b.name} marked paid.`, (x) => pay(x, now))} onOther={setPaying} onOpen={open} />
         ) : tab === 'all' ? (
           <AllBills bills={bills} now={now} money={money} onOpen={open} onPause={(id) => update(id, (b) => ({ ...b, paused: !b.paused }))} onUndo={(id) => update(id, unpay)} />
         ) : tab === 'spending' ? (
-          <Spending bills={bills} money={money} />
+          <Spending bills={bills} now={now} money={money} payday={settings.payday} onPayday={(payday) => setData((d) => ({ ...d, settings: { ...d.settings, payday } }))} />
         ) : (
           <SettingsTab data={data} setData={setData} money={money} />
         )}
@@ -142,6 +151,27 @@ export function App() {
           setFormOpen(false);
         }}
       />
+      <PayDialog
+        bill={paying}
+        now={now}
+        onClose={() => setPaying(null)}
+        onPay={(paidOn, amount, keep) => paying && change(paying, `${paying.name} marked paid.`, (b) => ({ ...pay(b, paidOn, amount), ...(keep ? { amount } : {}) }))}
+        onSkip={() => paying && change(paying, `${paying.name} skipped.`, skip)}
+      />
+      {toast && (
+        <div role="status" className="fixed inset-x-4 bottom-20 z-20 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl bg-ink px-4 py-2 text-paper shadow-lg sm:bottom-6">
+          <span className="truncate">{toast.text}</span>
+          <button
+            onClick={() => {
+              update(toast.before.id, () => toast.before);
+              setToast(null);
+            }}
+            className="h-11 shrink-0 px-2 font-semibold underline underline-offset-4"
+          >
+            Undo
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -172,7 +202,8 @@ function Empty({ onAdd, onSample }: { onAdd: () => void; onSample: () => void })
   );
 }
 
-function Upcoming({ bills, now, money, onPay, onOpen }: { bills: Bill[]; now: Day; money: (c: number) => string; onPay: (id: string) => void; onOpen: (b: Bill) => void }) {
+function Upcoming({ bills, now, money, onPay, onOther, onOpen }: { bills: Bill[]; now: Day; money: (c: number) => string; onPay: (b: Bill) => void; onOther: (b: Bill) => void; onOpen: (b: Bill) => void }) {
+  const [view, setView] = useState<'list' | 'calendar'>('list');
   const sorted = [...bills].sort((a, b) => a.next.localeCompare(b.next) || a.name.localeCompare(b.name));
   // Repeats inside the next two months, so a weekly bill shows each time it's due.
   const repeats = useMemo(() => {
@@ -181,8 +212,17 @@ function Upcoming({ bills, now, money, onPay, onOpen }: { bills: Bill[]; now: Da
     return out.sort((x, y) => x.d.localeCompare(y.d));
   }, [bills, now]);
   return (
-    <div className="space-y-8">
-      {BUCKETS.map(({ id, label }) => {
+    <div className="space-y-6">
+      <div role="group" aria-label="View" className="flex gap-1">
+        {(['list', 'calendar'] as const).map((v) => (
+          <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={`h-11 rounded-lg px-4 text-sm font-medium capitalize ${view === v ? 'bg-accent-soft text-accent' : 'text-muted hover:text-ink'}`}>
+            {v}
+          </button>
+        ))}
+      </div>
+      {bills.length === 0 && <p className="text-muted">Nothing coming up: every bill is paused or finished.</p>}
+      {view === 'calendar' && <MonthView bills={bills} now={now} money={money} onOpen={onOpen} />}
+      {view === 'list' && BUCKETS.map(({ id, label }) => {
         const list = sorted.filter((b) => bucket(b.next, now) === id);
         if (!list.length) return null;
         return (
@@ -200,11 +240,13 @@ function Upcoming({ bills, now, money, onPay, onOpen }: { bills: Bill[]; now: Da
                       {bucket(b.next, now) !== 'later' && bucket(b.next, now) !== 'month' ? ` · ${long(b.next, now)}` : ''} · {b.category}
                     </span>
                   </button>
-                  <span className="text-right font-semibold">{money(b.amount)}</span>
+                  <button onClick={() => onOther(b)} aria-label={`${b.name}, ${money(b.amount)}: paid a different amount, or skip`} className="h-11 text-right font-semibold underline decoration-line decoration-dotted underline-offset-4 hover:decoration-accent">
+                    {money(b.amount)}
+                  </button>
                   {b.autopay ? (
                     <span className="w-20 text-center text-xs text-muted">Auto-pay</span>
                   ) : (
-                    <button onClick={() => onPay(b.id)} className="h-10 w-20 rounded-lg border border-line text-sm font-medium hover:border-accent hover:text-accent">
+                    <button onClick={() => onPay(b)} aria-label={`Mark ${b.name} paid`} className="h-11 w-20 rounded-lg border border-line text-sm font-medium hover:border-accent hover:text-accent">
                       Paid
                     </button>
                   )}
@@ -214,7 +256,7 @@ function Upcoming({ bills, now, money, onPay, onOpen }: { bills: Bill[]; now: Da
           </section>
         );
       })}
-      {repeats.length > 0 && (
+      {view === 'list' && repeats.length > 0 && (
         <section>
           <h2 className="mb-2 text-sm font-semibold tracking-wide text-muted uppercase">Coming round again</h2>
           <ul className="grid gap-x-6 text-sm sm:grid-cols-2">
@@ -238,7 +280,7 @@ function AllBills({ bills, now, money, onOpen, onPause, onUndo }: { bills: Bill[
   const list = bills.filter((b) => `${b.name} ${b.category} ${b.notes}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => Number(a.paused) - Number(b.paused) || a.name.localeCompare(b.name));
   return (
     <div>
-      <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search bills" className="mb-4 h-11 w-full rounded-lg border border-line bg-card px-3 sm:max-w-sm" />
+      <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search bills" aria-label="Search bills" className="mb-4 h-11 w-full rounded-lg border border-line bg-card px-3 sm:max-w-sm" />
       <div className="grid gap-3 md:grid-cols-2">
         {list.map((b) => (
           <article key={b.id} className={`rounded-xl border border-line bg-card p-4 ${b.paused ? 'opacity-60' : ''}`}>
@@ -256,7 +298,12 @@ function AllBills({ bills, now, money, onOpen, onPause, onUndo }: { bills: Bill[
                 {b.freq !== 'monthly' && b.freq !== 'once' && <div className="text-xs text-muted">{money(perMonth(b))}/mo</div>}
               </div>
             </div>
-            {!b.paused && <p className="mt-2 text-sm">Next: {long(b.next, now)}</p>}
+            {!b.paused && <p className="mt-2 text-sm">Next: {long(b.next, now)}{b.until && ` · last one by ${long(b.until, now)}`}</p>}
+            {priceChange(b) !== null && (
+              <p className={`mt-1 text-sm ${priceChange(b)! > 0 ? 'text-late' : 'text-accent'}`}>
+                {priceChange(b)! > 0 ? 'Up' : 'Down'} {money(Math.abs(priceChange(b)!))} on the payment before
+              </p>
+            )}
             {b.notes && <p className="mt-1 text-sm whitespace-pre-line text-muted">{b.notes}</p>}
             {b.history.length > 0 && (
               <details className="mt-2 text-sm">
@@ -277,14 +324,14 @@ function AllBills({ bills, now, money, onOpen, onPause, onUndo }: { bills: Bill[
               </details>
             )}
             <div className="mt-3 flex flex-wrap gap-2 text-sm">
-              <button onClick={() => onOpen(b)} className="h-9 rounded-lg border border-line px-3">
+              <button onClick={() => onOpen(b)} className="h-11 rounded-lg border border-line px-3">
                 Edit
               </button>
-              <button onClick={() => onPause(b.id)} className="h-9 rounded-lg border border-line px-3">
+              <button onClick={() => onPause(b.id)} className="h-11 rounded-lg border border-line px-3">
                 {b.paused ? 'Resume' : 'Pause'}
               </button>
               {b.history.length > 0 && (
-                <button onClick={() => onUndo(b.id)} className="h-9 rounded-lg px-3 text-muted hover:text-ink">
+                <button onClick={() => onUndo(b.id)} className="h-11 rounded-lg px-3 text-muted hover:text-ink">
                   Undo last payment
                 </button>
               )}
@@ -297,7 +344,9 @@ function AllBills({ bills, now, money, onOpen, onPause, onUndo }: { bills: Bill[
   );
 }
 
-function Spending({ bills, money }: { bills: Bill[]; money: (c: number) => string }) {
+function Spending({ bills, now, money, payday, onPayday }: { bills: Bill[]; now: Day; money: (c: number) => string; payday: Payday; onPayday: (p: Payday) => void }) {
+  const months = paidByMonth(bills, now);
+  const most = Math.max(...months.map((m) => m.total));
   const cats = byCategory(bills);
   const total = cats.reduce((s, [, v]) => s + v, 0);
   const top = [...bills].filter((b) => !b.paused).sort((a, b) => perMonth(b) - perMonth(a)).slice(0, 5);
@@ -323,6 +372,40 @@ function Spending({ bills, money }: { bills: Bill[]; money: (c: number) => strin
         </ul>
       </section>
       <div className="space-y-6">
+        <section className="rounded-xl border border-line bg-card p-5">
+          <h2 className="font-semibold">Put aside each payday</h2>
+          <p className="mt-2 text-3xl font-semibold">{money(setAside(bills, payday))}</p>
+          <p className="mt-1 text-sm text-muted">Enough to cover every bill when it lands, yearly ones included.</p>
+          <label className="mt-3 block text-sm font-medium">
+            I'm paid
+            <select value={payday} onChange={(e) => onPayday(e.target.value as Payday)} className="mt-1 h-11 w-full rounded-lg border border-line bg-paper px-3">
+              <option value="weekly">every week</option>
+              <option value="fortnightly">every 2 weeks</option>
+              <option value="monthly">every month</option>
+            </select>
+          </label>
+        </section>
+        {most > 0 && (
+          <section className="rounded-xl border border-line bg-card p-5">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-semibold">Paid each month</h2>
+              <button onClick={() => download('bills-payments.csv', historyCsv(bills), 'text/csv')} className="h-11 rounded-lg border border-line px-3 text-sm font-medium">
+                Download CSV
+              </button>
+            </div>
+            <ul className="mt-3 space-y-2 text-sm">
+              {months.map(({ month, total }) => (
+                <li key={month} className="grid grid-cols-[3rem_1fr_auto] items-center gap-3">
+                  <span className="text-muted">{monthName(Number(month.slice(5)))}</span>
+                  <span className="h-2 rounded-full bg-accent-soft">
+                    <span className="block h-2 rounded-full bg-accent" style={{ width: `${(total / most) * 100}%` }} />
+                  </span>
+                  <span>{money(total)}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         <section className="rounded-xl border border-line bg-card p-5">
           <h2 className="font-semibold">Biggest costs</h2>
           <ol className="mt-3 space-y-2 text-sm">
@@ -421,7 +504,7 @@ function SettingsTab({ data, setData, money }: { data: ReturnType<typeof useData
                 try {
                   const d = validate(JSON.parse(await f.text()));
                   if (confirm(`Replace your ${data.bills.length} bills with the ${d.bills.length} in this backup?`)) {
-                    setData(d);
+                    setData({ ...d, bills: settleAutopay(d.bills, today()) });
                     setMsg(`Restored ${d.bills.length} bills.`);
                   }
                 } catch (err) {

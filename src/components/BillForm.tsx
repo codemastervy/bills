@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CATEGORIES, FREQS, newBill, parseMoney, type Bill, type Freq } from '../lib/bills';
-import { parse, today } from '../lib/dates';
+import { isDay, parse, today } from '../lib/dates';
 
 /** Add or edit a bill, in a native <dialog> (Esc closes it, focus is trapped by the browser). */
 export function BillForm({ bill, open, onClose, onSave, onDelete }: { bill: Bill | null; open: boolean; onClose: () => void; onSave: (b: Bill) => void; onDelete: (id: string) => void }) {
@@ -12,6 +12,7 @@ export function BillForm({ bill, open, onClose, onSave, onDelete }: { bill: Bill
   const [category, setCategory] = useState('Other');
   const [autopay, setAutopay] = useState(false);
   const [notes, setNotes] = useState('');
+  const [until, setUntil] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -25,6 +26,7 @@ export function BillForm({ bill, open, onClose, onSave, onDelete }: { bill: Bill
       setCategory(bill?.category ?? 'Other');
       setAutopay(bill?.autopay ?? false);
       setNotes(bill?.notes ?? '');
+      setUntil(bill?.until ?? '');
       setError('');
       d.showModal();
     }
@@ -36,8 +38,9 @@ export function BillForm({ bill, open, onClose, onSave, onDelete }: { bill: Bill
     const cents = parseMoney(amount);
     if (!name.trim()) return setError('Give it a name.');
     if (cents === null) return setError('The amount should be a number, like 15.99.');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) return setError('Pick the next due date.');
-    const fields = { name: name.trim(), amount: cents, freq, next, category, autopay, notes: notes.trim() };
+    if (!isDay(next)) return setError('Pick the next due date.');
+    if (until && until < next) return setError('The last payment can\'t be before the next one.');
+    const fields = { name: name.trim(), amount: cents, freq, next, category, autopay, notes: notes.trim(), until: until && freq !== 'once' ? until : undefined };
     // Changing the date resets which day of the month it's anchored to.
     onSave(bill ? { ...bill, ...fields, anchor: next !== bill.next ? parse(next).d : bill.anchor } : newBill(fields));
   };
@@ -86,6 +89,12 @@ export function BillForm({ bill, open, onClose, onSave, onDelete }: { bill: Bill
             </select>
           </label>
         </div>
+        {freq !== 'once' && (
+          <label className="block text-sm font-medium">
+            Last payment <span className="font-normal text-muted">(optional, for loans and fixed terms)</span>
+            <input type="date" value={until} min={next} onChange={(e) => setUntil(e.target.value)} className={field} />
+          </label>
+        )}
         <label className="flex min-h-11 items-center gap-3 text-sm">
           <input type="checkbox" checked={autopay} onChange={(e) => setAutopay(e.target.checked)} className="size-5 accent-[var(--color-accent)]" />
           <span>
